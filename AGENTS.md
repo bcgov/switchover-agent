@@ -13,6 +13,7 @@ Switchover Agent: a Python service that, alongside an F5 GSLB, manages failover 
 - Transitions live in `src/transitions/` (`initiate_*`, `shared.py`, `wait_for.py`). External I/O is isolated in `src/clients/` (`kube`, `kube_stream`, `tekton`, `patroni`, `dns`, `maintenance`, `keycloak`, `prom`).
 - Config is **env-var driven**, centralized in `src/config.py`. Don't read `os.environ` ad hoc in new code; add to `config.py`.
 - Pipeline retry behaviour is configurable via `PIPELINE_RETRY_INTERVAL_SECONDS` (default 30, post-failure backoff), `PIPELINE_ATTEMPT_TIMEOUT_SECONDS` (default 360, per-attempt hang timeout), `PIPELINE_MAX_RETRIES` (default 2), and `PIPELINE_RETRY_TOTAL_CAP_SECONDS` (default 900). Failed or timed-out pipelines are automatically retried up to the configured count; after the cap, no new attempts start but any in-flight run finishes. A failed transition (all retries exhausted) keeps maintenance on and emits a dedicated metric.
+- `dns_watch` only sends a `dns` event once a change has lasted `DNS_CONFIRM_SECONDS` (default 6, polled every `DNS_POLL_INTERVAL_SECONDS`, default 2), via `DnsDebouncer` in `clients/dns.py`. "No DNS" is still a real failover signal (in active-passive the GSLB has no healthy member once Gold's health fails), so don't make the logic ignore `error`; keep poll + confirm at or under 10s.
 
 ### Pipeline / Tekton tracking and retry
 
@@ -47,7 +48,7 @@ Switchover Agent: a Python service that, alongside an F5 GSLB, manages failover 
 
 Current reality:
 
-- **Unit tests** in `tests/test_pipeline_retry.py` (pytest): feed crafted PipelineRun/tick events into `Logic` with a fake clock; assert retry scheduling, bounds, cap, and metrics. Run: `pytest tests/`.
+- **Unit tests** in `tests/test_pipeline_retry.py` (pytest): feed crafted PipelineRun/tick events into `Logic` with a fake clock; assert retry scheduling, bounds, cap, and metrics. `tests/test_dns_debounce.py` covers DNS confirmation. Run: `pytest tests/` (needs Python 3.10+; `logic.py` uses `X | None` hints).
 - `src/tests/*.json` are stale Patroni fixtures, not loaded by any code.
 - The de-facto integration harness is **`docker-compose` + the FastAPI mock** in `mock/`, which emulates k8s/Tekton/Patroni/DNS/maintenance APIs from canned JSON in `mock/data/`.
 - Manual integration flow: bring up the stack, drive transitions with `curl .../phase/<name>` and `.../initiate/<event>` (see `README.md`), then inspect `GET /activity`.

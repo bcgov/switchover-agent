@@ -52,4 +52,7 @@ config = dict(
     pipeline_max_retries=_int_env("PIPELINE_MAX_RETRIES", 2),
     pipeline_retry_total_cap_seconds=_int_env("PIPELINE_RETRY_TOTAL_CAP_SECONDS", 900),
     pipeline_attempt_timeout_seconds=_int_env("PIPELINE_ATTEMPT_TIMEOUT_SECONDS", 360),
+    # Worst case from a GSLB change to the logic seeing it is poll + confirm (8s).
+    dns_poll_interval_seconds=_int_env("DNS_POLL_INTERVAL_SECONDS", 2),
+    dns_confirm_seconds=_int_env("DNS_CONFIRM_SECONDS", 6),
 )

@@ -13,7 +13,9 @@ Each `Switchover Agent` observes:
 - Patroni cluster health
 - State transitions initiated by updates to a Kubernetes Config Map
 
-When the `Switchover Agent` detects the Active site traffic is down (DNS is resolving to the Passive site or no DNS), it will perform the following actions:
+When the `Switchover Agent` detects the Active site traffic is down (DNS is resolving to the Passive site or no DNS), it will perform the following actions.
+
+The DNS lookup runs every `DNS_POLL_INTERVAL_SECONDS` (2s), and a change only counts once it has lasted `DNS_CONFIRM_SECONDS` (6s). A lookup failure that clears before then is logged (`DNS error did not persist`) and ignored, so a resolver blip cannot start a failover. The worst case from a GSLB change to the agent acting on it is poll + confirm, 8s with the defaults.
 
 **Passive Site:**
 
@@ -177,8 +179,11 @@ curl -v http://127.0.0.1:6664/activity -X GET
 # Retrieve Passive Mock Activity
 curl -v http://127.0.0.1:6665/activity -X GET
 
-# Automatically trigger failover to passive
+# Automatically trigger failover to passive (after DNS_CONFIRM_SECONDS)
 curl -v http://localhost:6664/initiate/dns_lookup_error -X PUT
+
+# A DNS blip shorter than DNS_CONFIRM_SECONDS is ignored
+curl -v http://localhost:6664/initiate/dns_lookup_error -X PUT; sleep 3; curl -v http://localhost:6664/phase/active-passive -X PUT
 ```
 
 #### Test Scenario - Active Network Error
@@ -216,6 +221,8 @@ At this point, active is in `golddr-primary` and passive is in `active-passive`.
 | PROMETHEUS_MULTIPROC_DIR | Prometheus transient collector db                                     |
 | PROCESS_LIST             | Comma-delimited list of processes to start.                           |
 | DNS_SERVICE_URL          | Only used for local testing to replace the socket DNS call            |
+| DNS_POLL_INTERVAL_SECONDS | Seconds between GSLB DNS lookups (default: 2)                        |
+| DNS_CONFIRM_SECONDS      | Seconds a DNS change (new IP or no answer) must last before it is acted on (default: 6) |
 | LOG_LEVEL                | Comma-delimited list of categories and their log levels               |
 |                          | Example: 'clients.dns=INFO,peers.server=INFO,peers.client=INFO'       |
 | PIPELINE_RETRY_INTERVAL_SECONDS | Seconds to wait after a terminal failure before re-triggering (default: 30) |
