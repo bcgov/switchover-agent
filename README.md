@@ -15,7 +15,11 @@ Each `Switchover Agent` observes:
 
 When the `Switchover Agent` detects the Active site traffic is down (DNS is resolving to the Passive site or no DNS), it will perform the following actions.
 
-The DNS lookup runs every `DNS_POLL_INTERVAL_SECONDS` (2s), and a change only counts once it has lasted `DNS_CONFIRM_SECONDS` (6s). A lookup failure that clears before then is logged (`DNS error did not persist`) and ignored, so a resolver blip cannot start a failover. The worst case from a GSLB change to the agent acting on it is poll + confirm, 8s with the defaults.
+The DNS lookup runs every `DNS_POLL_INTERVAL_SECONDS` (2s), and each lookup gives up after `DNS_LOOKUP_TIMEOUT_SECONDS` (3s). A change (a new IP or no answer) only counts once it has lasted `DNS_CONFIRM_SECONDS` (6s) and the last two lookups agree on it. A change that clears before then is logged (`DNS error did not persist`) and ignored, so a resolver blip cannot start a failover.
+
+Lookups are spaced poll + lookup time apart, and confirmation takes whole lookups, so the worst case from a sustained GSLB change to the agent acting on it is `(poll + lookup) * (1 + ceil(confirm / (poll + lookup)))`: 8s with the defaults when lookups fail fast, 15s when every lookup times out. The agent logs both numbers at startup.
+
+The `switchover_dns_debounce_total` counter records how each change ended, by `outcome` and `result` (an IP or `error`): `initial` (first result after start), `confirmed` (sent to the logic) or `recovered` (went back before it was confirmed). A rising `recovered` count shows blips that were absorbed; `confirmed` shows the ones that were acted on.
 
 **Passive Site:**
 
@@ -223,6 +227,7 @@ At this point, active is in `golddr-primary` and passive is in `active-passive`.
 | DNS_SERVICE_URL          | Only used for local testing to replace the socket DNS call            |
 | DNS_POLL_INTERVAL_SECONDS | Seconds between GSLB DNS lookups (default: 2)                        |
 | DNS_CONFIRM_SECONDS      | Seconds a DNS change (new IP or no answer) must last before it is acted on (default: 6) |
+| DNS_LOOKUP_TIMEOUT_SECONDS | Seconds before a GSLB DNS lookup counts as no answer (default: 3)   |
 | LOG_LEVEL                | Comma-delimited list of categories and their log levels               |
 |                          | Example: 'clients.dns=INFO,peers.server=INFO,peers.client=INFO'       |
 | PIPELINE_RETRY_INTERVAL_SECONDS | Seconds to wait after a terminal failure before re-triggering (default: 30) |
