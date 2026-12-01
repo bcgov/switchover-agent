@@ -37,9 +37,10 @@ def detection_bound_seconds(poll_seconds: float, confirm_seconds: float,
 class DnsDebouncer:
     """Reports a DNS change only once it has lasted confirm_seconds.
 
-    A failed lookup is a real failover signal (in active-passive the GSLB
-    has no healthy member once Gold's health check fails, so it stops
-    answering), but a single resolver hiccup must not trigger one.
+    In active-passive both sites run the health-api, so when Gold fails its
+    health check the GSLB answers with the passive IP. The logic on the
+    active site still treats a failed lookup as "not Gold", so a single
+    resolver hiccup must not reach it.
 
     The clock runs from the first lookup that differs from the reported
     result and resets only when the reported result comes back, so an outage
