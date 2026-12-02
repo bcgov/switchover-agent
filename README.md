@@ -13,7 +13,13 @@ Each `Switchover Agent` observes:
 - Patroni cluster health
 - State transitions initiated by updates to a Kubernetes Config Map
 
-When the `Switchover Agent` detects the Active site traffic is down (DNS is resolving to the Passive site or no DNS), it will perform the following actions:
+When the `Switchover Agent` detects the Active site traffic is down (DNS is resolving to the Passive site or no DNS), it will perform the following actions.
+
+The DNS lookup runs every `DNS_POLL_INTERVAL_SECONDS` (2s). A change (a new IP or no answer) only counts once it has lasted `DNS_CONFIRM_SECONDS` (6s) and the last two lookups agree on it. A change that clears before then is logged (`DNS error did not persist`) and ignored, so a resolver blip cannot start a failover.
+
+Lookups are spaced poll + lookup time apart, and confirmation takes whole lookups, so the worst case from a sustained GSLB change to the agent acting on it is `(poll + lookup) * (1 + ceil(confirm / (poll + lookup)))`. With the defaults that is 8s when lookups are fast, which is how a real failover shows up (the GSLB answers quickly with the passive IP), and 14s when every lookup waits 5s for the resolver to give up. The agent logs both numbers at startup. There is deliberately no lookup timeout shorter than the resolver's: it would only cut short lookups that are already slow, turning slow but correct answers into failures.
+
+The `switchover_dns_debounce_total` counter records how each change ended, by `outcome` and `result` (an IP or `error`): `initial` (first result after start), `confirmed` (sent to the logic) or `recovered` (went back before it was confirmed). A rising `recovered` count shows blips that were absorbed; `confirmed` shows the ones that were acted on.
 
 **Passive Site:**
 
@@ -177,8 +183,11 @@ curl -v http://127.0.0.1:6664/activity -X GET
 # Retrieve Passive Mock Activity
 curl -v http://127.0.0.1:6665/activity -X GET
 
-# Automatically trigger failover to passive
+# Automatically trigger failover to passive (after DNS_CONFIRM_SECONDS)
 curl -v http://localhost:6664/initiate/dns_lookup_error -X PUT
+
+# A DNS blip shorter than DNS_CONFIRM_SECONDS is ignored
+curl -v http://localhost:6664/initiate/dns_lookup_error -X PUT; sleep 3; curl -v http://localhost:6664/phase/active-passive -X PUT
 ```
 
 #### Test Scenario - Active Network Error
@@ -216,6 +225,8 @@ At this point, active is in `golddr-primary` and passive is in `active-passive`.
 | PROMETHEUS_MULTIPROC_DIR | Prometheus transient collector db                                     |
 | PROCESS_LIST             | Comma-delimited list of processes to start.                           |
 | DNS_SERVICE_URL          | Only used for local testing to replace the socket DNS call            |
+| DNS_POLL_INTERVAL_SECONDS | Seconds between GSLB DNS lookups (default: 2)                        |
+| DNS_CONFIRM_SECONDS      | Seconds a DNS change (new IP or no answer) must last before it is acted on (default: 6) |
 | LOG_LEVEL                | Comma-delimited list of categories and their log levels               |
 |                          | Example: 'clients.dns=INFO,peers.server=INFO,peers.client=INFO'       |
 | PIPELINE_RETRY_INTERVAL_SECONDS | Seconds to wait after a terminal failure before re-triggering (default: 30) |
