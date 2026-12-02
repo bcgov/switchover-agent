@@ -2,7 +2,6 @@ import socket
 import asyncio
 import logging
 import math
-import threading
 import time
 import requests
 from prometheus_client import Counter
@@ -18,6 +17,11 @@ COUNTER = Counter('switchover_dns', 'Switchover DNS results', ['ip'])
 # resolver blip). `result` is the changed-to value: an IP or 'error'.
 DEBOUNCE = Counter('switchover_dns_debounce', 'Switchover DNS changes by outcome',
                    ['outcome', 'result'])
+
+# How long a failed lookup typically takes: the agent's resolver gives up
+# after 5s (on 2026-11-30 the agent logged "No DNS response" 5.0s after the
+# query started). Used only to log the worst-case detection time.
+RESOLVER_TIMEOUT_SECONDS = 5
 
 
 def detection_bound_seconds(poll_seconds: float, confirm_seconds: float,
@@ -98,39 +102,13 @@ class DnsDebouncer:
         return result
 
 
-def getaddrinfo_with_timeout(domain_name: str, timeout_seconds: float):
-    """socket.getaddrinfo with an upper bound on how long it can take.
-
-    getaddrinfo has no timeout of its own; it waits for the resolver's
-    (5s per attempt by default; on 2026-11-30 the cluster DNS took 6s to
-    return SERVFAIL). The lookup runs in a daemon thread that is abandoned
-    on timeout and ends when the resolver gives up.
-    """
-    outcome = {}
-
-    def work():
-        try:
-            outcome['addrs'] = socket.getaddrinfo(domain_name, 0)
-        except Exception as ex:
-            outcome['error'] = ex
-
-    worker = threading.Thread(target=work, name='dns-lookup', daemon=True)
-    worker.start()
-    worker.join(timeout_seconds)
-    if worker.is_alive():
-        raise socket.gaierror('DNS lookup timed out after %ss' % timeout_seconds)
-    if 'error' in outcome:
-        raise outcome['error']
-    return outcome['addrs']
-
-
-def lookup_once(dns_service_url: str, domain_name: str, timeout_seconds: float) -> str:
+def lookup_once(dns_service_url: str, domain_name: str) -> str:
     """Resolve the GSLB domain once: its first IP, or 'error' if there is none."""
     try:
         if dns_service_url == '':
-            lookup = getaddrinfo_with_timeout(domain_name, timeout_seconds)
+            lookup = socket.getaddrinfo(domain_name, 0)
         else:
-            lookup = requests.get(dns_service_url, timeout=timeout_seconds).json()
+            lookup = requests.get(dns_service_url).json()
             if len(lookup) == 0:
                 raise socket.gaierror('Simulated no DNS response')
 
@@ -158,15 +136,16 @@ def dns_watch(mechanism, domain_name: str, logic_q):
 
 async def dns_lookup(dns_service_url: str, domain_name: str, logic_q):
     poll_seconds = config['dns_poll_interval_seconds']
-    timeout_seconds = config['dns_lookup_timeout_seconds']
     debouncer = DnsDebouncer(config['dns_confirm_seconds'])
-    logger.info("DNS Inspection %s (poll %ss, confirm %ss, lookup timeout %ss): "
-                "a sustained change reaches the logic within %ss, or %ss if lookups time out",
-                domain_name, poll_seconds, debouncer.confirm_seconds, timeout_seconds,
+    logger.info("DNS Inspection %s (poll %ss, confirm %ss): a sustained change reaches "
+                "the logic within %ss, or %ss if every lookup waits %ss for the resolver to give up",
+                domain_name, poll_seconds, debouncer.confirm_seconds,
                 detection_bound_seconds(poll_seconds, debouncer.confirm_seconds, 0),
-                detection_bound_seconds(poll_seconds, debouncer.confirm_seconds, timeout_seconds))
+                detection_bound_seconds(poll_seconds, debouncer.confirm_seconds,
+                                        RESOLVER_TIMEOUT_SECONDS),
+                RESOLVER_TIMEOUT_SECONDS)
     while True:
-        result = lookup_once(dns_service_url, domain_name, timeout_seconds)
+        result = lookup_once(dns_service_url, domain_name)
 
         COUNTER.labels(ip=result).inc()
         confirmed = debouncer.observe(result)

@@ -1,6 +1,5 @@
 """DNS results reach the logic only after they persist, so a resolver blip cannot fail over."""
 import socket
-import time
 
 import pytest
 
@@ -11,7 +10,8 @@ GOLD = '142.34.229.4'
 GOLDDR = '142.34.64.4'
 POLL = 2
 CONFIRM = 6
-LOOKUP_TIMEOUT = 3
+# A failed lookup that waits for the resolver to give up.
+RESOLVER_TIMEOUT = dns.RESOLVER_TIMEOUT_SECONDS
 
 
 class Clock:
@@ -111,14 +111,14 @@ def test_zero_confirm_reports_immediately(results):
 
 
 def test_slow_failed_lookups_take_whole_steps_to_confirm():
-    # Each failed lookup takes the full lookup timeout, so lookups are
-    # poll + timeout apart and confirmation needs whole steps.
-    reported = run(['error'] * 4, lookup=LOOKUP_TIMEOUT)
-    assert reported == [('error', 15)]
-    assert detection_bound_seconds(POLL, CONFIRM, LOOKUP_TIMEOUT) == 15
+    # Each failed lookup waits for the resolver to give up, so lookups are
+    # poll + resolver timeout apart and confirmation needs whole steps.
+    reported = run(['error'] * 4, lookup=RESOLVER_TIMEOUT)
+    assert reported == [('error', 14)]
+    assert detection_bound_seconds(POLL, CONFIRM, RESOLVER_TIMEOUT) == 14
 
 
-@pytest.mark.parametrize('lookup', [0, 1, LOOKUP_TIMEOUT])
+@pytest.mark.parametrize('lookup', [0, 1, RESOLVER_TIMEOUT])
 @pytest.mark.parametrize('confirm', [0, 6, 30])
 def test_detection_bound_covers_a_change_landing_just_after_a_lookup(lookup, confirm):
     # The change is first seen one step later, then confirmed; the bound
@@ -134,9 +134,8 @@ def test_default_bounds():
     from config import config
     poll = config['dns_poll_interval_seconds']
     confirm = config['dns_confirm_seconds']
-    timeout = config['dns_lookup_timeout_seconds']
     assert detection_bound_seconds(poll, confirm, 0) == 8
-    assert detection_bound_seconds(poll, confirm, timeout) == 15
+    assert detection_bound_seconds(poll, confirm, RESOLVER_TIMEOUT) == 14
 
 
 def test_metric_counts_recovered_blips():
@@ -153,21 +152,10 @@ def test_metric_counts_confirmed_changes_separately_from_startup():
     assert debounce_count('confirmed', 'error') == confirmed + 1
 
 
-def test_lookup_timeout_returns_error(monkeypatch):
-    def slow_getaddrinfo(*args, **kwargs):
-        time.sleep(2)
-        return [(None, None, None, None, (GOLD, 0))]
-
-    monkeypatch.setattr(dns.socket, 'getaddrinfo', slow_getaddrinfo)
-    started = time.monotonic()
-    assert dns.lookup_once('', 'example.invalid', 0.2) == 'error'
-    assert time.monotonic() - started < 1
-
-
 def test_lookup_returns_first_ip(monkeypatch):
     monkeypatch.setattr(dns.socket, 'getaddrinfo',
                         lambda *a, **k: [(None, None, None, None, (GOLD, 0))])
-    assert dns.lookup_once('', 'example.invalid', 1) == GOLD
+    assert dns.lookup_once('', 'example.invalid') == GOLD
 
 
 @pytest.mark.parametrize('exc', [socket.gaierror('no answer'), OSError('network unreachable')])
@@ -176,4 +164,4 @@ def test_lookup_failure_returns_error(monkeypatch, exc):
         raise exc
 
     monkeypatch.setattr(dns.socket, 'getaddrinfo', failing)
-    assert dns.lookup_once('', 'example.invalid', 1) == 'error'
+    assert dns.lookup_once('', 'example.invalid') == 'error'

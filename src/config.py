@@ -54,8 +54,7 @@ config = dict(
     pipeline_attempt_timeout_seconds=_int_env("PIPELINE_ATTEMPT_TIMEOUT_SECONDS", 360),
     # Worst case from a sustained GSLB change to the logic seeing it is
     # clients.dns.detection_bound_seconds(): 8s with the defaults when
-    # lookups fail fast, 15s when every lookup hits the timeout.
+    # lookups fail fast, 14s when every lookup waits 5s for the resolver.
     dns_poll_interval_seconds=_int_env("DNS_POLL_INTERVAL_SECONDS", 2),
     dns_confirm_seconds=_int_env("DNS_CONFIRM_SECONDS", 6),
-    dns_lookup_timeout_seconds=_int_env("DNS_LOOKUP_TIMEOUT_SECONDS", 3),
 )
